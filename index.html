@@ -959,7 +959,7 @@ const CV=(function(){
   const lat=()=>{const v=cfg().lat;return (v!=null&&v!==''&&!isNaN(+v))?+v:0};
   function fmtCs(cs){if(cs==null||isNaN(cs))return '–';const neg=cs<0;cs=Math.abs(cs);const s=Math.floor(cs/100),c=String(cs%100).padStart(2,'0');return (neg?'-':'')+(s>=60?Math.floor(s/60)+':'+String(s%60).padStart(2,'0')+','+c:s+','+c)}
   function later(f,ms){const t=setTimeout(f,ms);timers.push(t);return t}
-  function clearTimers(){timers.forEach(clearTimeout);timers=[];try{keepAlive(false)}catch(e){}try{speechSynthesis.cancel()}catch(e){}}
+  function clearTimers(){timers.forEach(clearTimeout);timers=[];try{stopStartSound()}catch(e){}try{speechSynthesis.cancel()}catch(e){}}
 
   /* ---- son ---- */
   const CMDS=[['marques','À vos marques'],['prets','Prêts'],['partez','Partez']];
@@ -1098,35 +1098,59 @@ const CV=(function(){
     cx.fillText(tStart==null?'Seul le bip de départ passe dans l’enceinte':'La caméra redémarre…',W/2,H*.85);
     requestAnimationFrame(standby);
   }
-  /* pauses en ms : après « À vos marques », puis après « Prêts » (minimum + part aléatoire) */
-  const RYTHMES={rapide:[700,500,500],normal:[1300,900,700],lent:[1800,1300,1000]};
+  /* Départ : tout le son (souffle quasi inaudible + éventuelles commandes enregistrées + bip) est mis dans UN fichier audio,
+     lancé directement par le toucher sur « Départ ». L'iPad n'a ainsi rien à débloquer ensuite, l'enceinte Bluetooth reste
+     éveillée grâce au souffle, et on sait exactement à quel moment du fichier se trouve le bip.
+     La caméra est coupée pendant l'annonce (sinon iOS force le son sur la tablette) et ne redémarre qu'une fois le bip joué. */
+  const RYTHMES={rapide:[1.6,1.2,.5],normal:[2.4,1.6,.7],lent:[3.2,2.2,1]};
+  const clipDur=c=>c?c.pcm.length/c.sr:0;
+  function buildStart(test){
+    const R=RYTHMES[cfg().rythme]||RYTHMES.rapide,sr=24000,voice=cfg().voix&&!test;
+    const tM=.3;let tP=null,D;
+    if(test)D=1;
+    else{tP=tM+Math.max(R[0],voice&&clips.marques?clipDur(clips.marques)+.4:0);D=tP+Math.max(R[1],voice&&clips.prets?clipDur(clips.prets)+.5:0)+Math.random()*R[2]}
+    const sig=cfg().signal==='partez'&&clips.partez?clips.partez:null,sigDur=sig?clipDur(sig):.5;
+    const n=Math.ceil((D+sigDur+.4)*sr),x=new Float32Array(n);
+    for(let i=0;i<n;i++)x[i]=(Math.random()*2-1)*.0015;
+    const mix=(c,t)=>{const o=Math.round(t*sr),m=Math.floor(c.pcm.length*sr/c.sr);for(let j=0;j<m&&o+j<n;j++){const p=j*c.sr/sr,k=Math.floor(p),f=p-k,a=c.pcm[k]||0,b=c.pcm[k+1]||0;x[o+j]+=(a+(b-a)*f)/32767}};
+    if(voice&&clips.marques)mix(clips.marques,tM);
+    if(voice&&clips.prets&&tP!=null)mix(clips.prets,tP);
+    if(sig)mix(sig,D);
+    else{const o=Math.round(D*sr),m=Math.round(.5*sr),per=sr/1000;for(let j=0;j<m&&o+j<n;j++){const env=Math.min(1,j/48,(m-j)/240);x[o+j]=(Math.floor(j/(per/2))%2?.9:-.9)*env}}
+    return {url:URL.createObjectURL(wavBlob(sr,x)),D,tP};
+  }
+  /* suit la lecture du fichier pour savoir à quel instant précis le bip sort */
+  function follow(el,D,onSig,onTick){
+    const org=[];let sent=false,dead=0;const t0=performance.now();
+    const tick=()=>{
+      if(el.__stop)return;
+      const ct=el.currentTime,now=performance.now();
+      if(!el.paused&&ct>0){org.push(now-ct*1000);if(org.length>40)org.shift()}
+      else if(!sent&&now-t0>2500&&!dead){dead=1;onSig(null);return}
+      const om=org.length?org.slice().sort((a,b)=>a-b)[Math.floor(org.length/2)]:null;
+      if(onTick)onTick(ct);
+      if(!sent&&om!=null&&ct>=D-.03){sent=true;onSig(om+D*1000+lat()*1000)}
+      if(!el.ended)requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }
+  let startEl=null;
+  function stopStartSound(){if(startEl){startEl.__stop=true;try{startEl.pause()}catch(e){}try{URL.revokeObjectURL(startEl.src)}catch(e){}startEl=null}}
   function goRace(){
     if(st!=='live'||!cam)return;
     if(!window.MediaRecorder||!cvs.captureStream){note('L’enregistrement vidéo n’est pas disponible dans ce navigateur.');return}
-    unlock();keepAlive(true);
-    stopCam();session('playback');
+    stopCam();session('playback');stopStartSound();
+    const B=buildStart(false),el=startEl=new Audio(B.url);el.preload='auto';
+    const p=el.play();
     st='rec';rec=null;tStart=null;phase='À VOS MARQUES';cancelled=false;paint();standby();
-    const R=RYTHMES[cfg().rythme]||RYTHMES.rapide;
-    later(()=>{if(st!=='rec')return;say('marques','À vos marques').then(()=>later(()=>{if(st!=='rec')return;phase='PRÊTS';paint();say('prets','Prêts').then(()=>later(fire,R[1]+Math.random()*R[2]))},R[0]))},350);
-  }
-  async function signal(){
-    const sig=cfg().signal||'partez',a=await running();let tail=.5;
-    if(!a||a.state!=='running'){
-      const el=bipFallback();try{el.currentTime=0;el.play()}catch(e){}
-      if(sig==='partez'&&cfg().voix){later(()=>speak('Partez !'),380);tail=1.4}
-      return {t:performance.now()+lat()*1000,tail};
-    }
-    const t0=a.currentTime+.1,p0=performance.now()+(t0-a.currentTime)*1000;
-    if(sig==='partez'&&clips.partez)tail=playClip('partez',t0)+.3;
-    else{beep(t0,.5,1000,.95);if(sig==='partez'&&cfg().voix){later(()=>speak('Partez !'),480);tail=1.5}}
-    return {t:p0+lat()*1000,tail};
-  }
-  async function fire(){
-    if(st!=='rec')return;
-    const s=await signal();if(st!=='rec')return;
-    tStart=s.t;phase='PARTEZ';paint();later(()=>{phase=''},1000);
-    later(()=>keepAlive(false),Math.round(s.tail*1000)+200);
-    later(startCamRec,Math.round(s.tail*1000));
+    const fail=()=>{if(st!=='rec'||startEl!==el)return;stopStartSound();st='live';phase='';tStart=null;paint();openCam();toast('Le son du départ n’a pas pu sortir : touche à nouveau « Départ »')};
+    if(p&&p.catch)p.catch(fail);
+    follow(el,B.D,t=>{
+      if(st!=='rec'||startEl!==el)return;
+      if(t==null){fail();return}
+      tStart=t;phase='PARTEZ';paint();later(()=>{phase=''},1000);
+    },ct=>{if(st==='rec'&&tStart==null){const ph=B.tP!=null&&ct>=B.tP?'PRÊTS':'À VOS MARQUES';if(ph!==phase){phase=ph;paint()}}});
+    el.addEventListener('ended',()=>{if(startEl===el){stopStartSound();later(startCamRec,100)}});
   }
   async function startCamRec(){
     if(st!=='rec'||rec)return;
@@ -1139,7 +1163,7 @@ const CV=(function(){
   function stop(){
     if(st!=='rec')return;
     clearTimers();
-    if(!rec){st='live';phase='';tStart=null;paint();openCam();return}
+    if(!rec){stopStartSound();st='live';phase='';tStart=null;paint();openCam();return}
     if(tStart==null)cancelled=true;
     recDur=(performance.now()-recT0)/1000;fps=Math.max(10,Math.min(120,frames.length/Math.max(.5,recDur)));
     st='wait';phase='';paint();
@@ -1214,14 +1238,12 @@ const CV=(function(){
     <div class="cvbar" id="cvbar"></div>
     <video id="cvcam" class="cvcam" playsinline muted autoplay></video>
     <div class="cvset" id="cvset" hidden><div class="sheet"><h2>Réglages du chrono</h2>
-      <label class="switch"><input type="checkbox" id="cv-voix">Dire aussi « À vos marques… Prêts… » dans l’enceinte (sinon : affiché sur la tablette, seul le bip sonne)</label>
+      <label class="switch"><input type="checkbox" id="cv-voix">Faire entendre aussi « À vos marques… Prêts… » dans l’enceinte, avec ta voix enregistrée ci-dessous (sinon : affiché sur la tablette, seul le bip sonne)</label>
       <h3>Ta voix</h3>
-      <p class="hint">Le plus naturel : enregistre toi-même les trois commandes. Avec ton « Partez » enregistré, le chrono démarre exactement au début du mot.</p>
+      <p class="hint">Facultatif : enregistre toi-même les commandes. Elles ne passent dans l’enceinte que si la case ci-dessus est cochée (« Partez » : si tu le choisis comme signal de départ).</p>
       <div id="cv-clips" class="stack" style="gap:8px"></div><p id="cv-recmsg" class="hint"></p>
-      <div class="field"><label for="cv-vname">Voix de l’iPad (si pas d’enregistrement)</label><div class="row" style="flex-wrap:nowrap"><select id="cv-vname"></select><button class="btn" data-act="cv-test-voice">Tester</button></div></div>
-      <p class="hint">Pour une voix bien plus naturelle : Réglages de l’iPad › Accessibilité › Contenu énoncé › Voix › Français, puis télécharge une voix « Premium » ou « améliorée ». Elle apparaîtra ici.</p>
       <div class="field"><label for="cv-ryt">Rythme de l’annonce</label><select id="cv-ryt"><option value="rapide">Rapide</option><option value="normal">Normal</option><option value="lent">Lent</option></select></div>
-      <div class="field"><label for="cv-sig">Signal de départ</label><select id="cv-sig"><option value="partez">« Partez ! » (ta voix, sinon bip puis voix de l’iPad)</option><option value="bip">Bip seul</option></select></div>
+      <div class="field"><label for="cv-sig">Signal de départ</label><select id="cv-sig"><option value="bip">Bip</option><option value="partez">« Partez ! » avec ta voix enregistrée</option></select></div>
       <h3>Réglage du départ du chrono</h3>
       <p class="hint">Pose l’enceinte connectée près de toi et touche « Tester le départ » : tu entends le signal et le chrono ci-dessous démarre. Il doit quitter 0,00 pile quand tu entends le signal. S’il part <b>avant</b>, augmente le retard. S’il part <b>après</b>, diminue-le. Refais le test jusqu’à ce que ce soit synchro.</p>
       <div class="cvoffrow"><button class="btn" data-act="cv-off" data-d="-0.05">−0,05</button><button class="btn" data-act="cv-off" data-d="-0.01">−0,01</button><div class="cvoffv"><small>Retard</small><b id="cv-offv">0,00 s</b></div><button class="btn" data-act="cv-off" data-d="0.01">+0,01</button><button class="btn" data-act="cv-off" data-d="0.05">+0,05</button></div>
@@ -1271,7 +1293,7 @@ const CV=(function(){
     root.querySelector('#cvep').innerHTML=eps.map(e=>`<button type="button" data-act="cv-ep" data-id="${esc(e.id)}" aria-pressed="${e.id===epId}">${esc(e.nom)}</button>`).join('');
     root.hidden=false;document.documentElement.style.overflow='hidden';
     st='live';phase='';taps=[];note('');paint();loadClips();
-    try{speechSynthesis.getVoices();speechSynthesis.onvoiceschanged=()=>{if(!root.querySelector('#cvset').hidden)paintVoices()}}catch(e){}
+    
     try{if(navigator.wakeLock)wake=await navigator.wakeLock.request('screen')}catch(e){}
     await openCam();
   }
@@ -1324,18 +1346,23 @@ const CV=(function(){
   async function playOne(k){const a=await running();if(a)playClip(k,a.currentTime+.05)}
   async function delClip(k){await idbDel('voix:'+k);delete clips[k];clipBufs={};paintClips()}
   function paintOff(){const el=root.querySelector('#cv-offv');if(el)el.textContent=(lat()>0?'+':'')+fmtN(lat(),2)+' s'}
-  let testRaf=0;
-  async function testDepart(){
-    const el=root.querySelector('#cv-testclock');unlock();keepAlive(true);stopCam();session('playback');
-    cancelAnimationFrame(testRaf);el.textContent='…';
-    await new Promise(r=>setTimeout(r,700));
-    const s=await signal(),t=s.t;setTimeout(()=>keepAlive(false),1200);
-    const tick=()=>{const cs=Math.ceil((performance.now()-t)/10-1e-6);el.textContent=fmtCs(Math.max(0,cs));if(performance.now()-t<2500)testRaf=requestAnimationFrame(tick)};tick();
+  let testRaf=0,testEl=null;
+  function testDepart(){
+    const out=root.querySelector('#cv-testclock');stopCam();session('playback');
+    if(testEl){testEl.__stop=true;try{testEl.pause()}catch(e){}}
+    cancelAnimationFrame(testRaf);out.textContent='0,00';
+    const B=buildStart(true),el=testEl=new Audio(B.url);
+    const p=el.play();if(p&&p.catch)p.catch(()=>{out.textContent='son bloqué'});
+    el.addEventListener('ended',()=>{try{URL.revokeObjectURL(B.url)}catch(e){}});
+    follow(el,B.D,t=>{
+      if(t==null){out.textContent='son bloqué';return}
+      const tick=()=>{const cs=Math.ceil((performance.now()-t)/10-1e-6);out.textContent=fmtCs(Math.max(0,cs));if(performance.now()-t<2500)testRaf=requestAnimationFrame(tick)};tick();
+    });
   }
-  function openSet(){const p=root.querySelector('#cvset');if(st!=='live'&&st!=='review')return;stopCam();session('playback');root.querySelector('#cv-voix').checked=!!cfg().voix;paintOff();root.querySelector('#cv-testclock').textContent='0,00';root.querySelector('#cv-sig').value=cfg().signal||'partez';root.querySelector('#cv-ryt').value=cfg().rythme||'rapide';root.querySelector('#cv-recmsg').textContent='';paintVoices();paintClips();p.hidden=false}
+  function openSet(){const p=root.querySelector('#cvset');if(st!=='live'&&st!=='review')return;stopCam();session('playback');root.querySelector('#cv-voix').checked=!!cfg().voix;paintOff();root.querySelector('#cv-testclock').textContent='0,00';root.querySelector('#cv-sig').value=cfg().signal||'bip';root.querySelector('#cv-ryt').value=cfg().rythme||'rapide';root.querySelector('#cv-recmsg').textContent='';paintClips();p.hidden=false}
   function closeSet(){
     cancelAnimationFrame(testRaf);
-    cfg().voix=root.querySelector('#cv-voix').checked;cfg().signal=root.querySelector('#cv-sig').value;cfg().rythme=root.querySelector('#cv-ryt').value;cfg().voiceName=root.querySelector('#cv-vname').value;saveS();root.querySelector('#cvset').hidden=true;
+    cfg().voix=root.querySelector('#cv-voix').checked;cfg().signal=root.querySelector('#cv-sig').value;cfg().rythme=root.querySelector('#cv-ryt').value;saveS();root.querySelector('#cvset').hidden=true;
     if(st==='live')openCam();
   }
   function act(a,d){
@@ -1359,7 +1386,6 @@ const CV=(function(){
       case 'cv-rec':recClip(d.k);break;
       case 'cv-play-clip':playOne(d.k);break;
       case 'cv-del-clip':delClip(d.k);break;
-      case 'cv-test-voice':{const sel=root.querySelector('#cv-vname');const keep=cfg().voiceName;cfg().voiceName=sel.value;speak('À vos marques… Prêts… Partez !');cfg().voiceName=keep;break}
     }
   }
   function key(e){
