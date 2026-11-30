@@ -305,7 +305,7 @@ const parseNum=s=>{s=String(s==null?'':s).trim().replace(',','.');if(s==='')retu
 
 /* ============ barèmes par défaut (fichier Excel) ============ */
 const mk=(id,nom,lib,u,F,G)=>({id,nom,lib,u,F:{z:F[0],t:F[1]},G:{z:G[0],t:G[1]},cu:{F:{},G:{}},fin:true,min:null,max:null});
-const defaultS=()=>({v:1,arrondi:0,chrono:{lat:null,voix:true,signal:'partez',voiceName:''},coefs:{spe:50,poly:30,autres:20},epreuves:[
+const defaultS=()=>({v:1,arrondi:0,chrono:{lat:null,voix:false,signal:'bip',voiceName:'',m2:true},coefs:{spe:50,poly:30,autres:20},epreuves:[
   mk('sprint','Sprint','60 m','s',[10.6,8.4],[9.5,7.4]),
   mk('haies','Haies','50 m haies','s',[12,9],[11,8]),
   mk('demi-fond','Demi-fond','200 m','s',[60,40],[56,36]),
@@ -319,7 +319,8 @@ function normS(s){
   const d=defaultS();s=s||{};
   s.coefs=Object.assign({},d.coefs,s.coefs||{});
   s.arrondi=s.arrondi||0;
-  s.chrono=Object.assign({lat:null,voix:true,signal:'partez',voiceName:''},s.chrono||{});
+  s.chrono=Object.assign({lat:null,voix:false,signal:'bip',voiceName:''},s.chrono||{});
+  if(!s.chrono.m2){s.chrono.voix=false;s.chrono.signal='bip';s.chrono.m2=true}
   s.epreuves=Array.isArray(s.epreuves)?s.epreuves:d.epreuves;
   s.epreuves.forEach(e=>{e.cu=e.cu||{};e.cu.F=e.cu.F||{};e.cu.G=e.cu.G||{};if(e.fin==null)e.fin=true;if(e.min===undefined||e.min==='')e.min=null;if(e.max===undefined||e.max==='')e.max=null;e.lib=e.lib||'';e.u=e.u||''});
   return s;
@@ -954,11 +955,11 @@ const CV=(function(){
   let tStart=null,phase='',frames=[],recT0=0,recDur=0,drawing=false,ac=null,epId=null,taps=[],wake=null,curCs=NaN,curApprox=false,fps=30,timers=[],cancelled=false,seekCb=null,dragging=false;
   const OFF=3000;
   const timeEps=()=>S.epreuves.filter(e=>isTime(e,'F'));
-  const cfg=()=>S.chrono||(S.chrono={lat:null,voix:true,signal:'partez',voiceName:''});
+  const cfg=()=>S.chrono||(S.chrono={lat:null,voix:false,signal:'bip',voiceName:'',m2:true});
   const lat=()=>{const v=cfg().lat;return (v!=null&&v!==''&&!isNaN(+v))?+v:0};
   function fmtCs(cs){if(cs==null||isNaN(cs))return '–';const neg=cs<0;cs=Math.abs(cs);const s=Math.floor(cs/100),c=String(cs%100).padStart(2,'0');return (neg?'-':'')+(s>=60?Math.floor(s/60)+':'+String(s%60).padStart(2,'0')+','+c:s+','+c)}
   function later(f,ms){const t=setTimeout(f,ms);timers.push(t);return t}
-  function clearTimers(){timers.forEach(clearTimeout);timers=[];try{speechSynthesis.cancel()}catch(e){}}
+  function clearTimers(){timers.forEach(clearTimeout);timers=[];try{keepAlive(false)}catch(e){}try{speechSynthesis.cancel()}catch(e){}}
 
   /* ---- son ---- */
   const CMDS=[['marques','À vos marques'],['prets','Prêts'],['partez','Partez']];
@@ -972,8 +973,15 @@ const CV=(function(){
   function bipFallback(){if(bipEl)return bipEl;const sr=22050,n=Math.round(sr*.35),d=new Float32Array(n);for(let i=0;i<n;i++)d[i]=(Math.floor(i*1000*2/sr)%2?.8:-.8)*Math.min(1,(n-i)/400);bipEl=new Audio(URL.createObjectURL(wavBlob(sr,d)));bipEl.preload='auto';return bipEl}
   function unlock(){
     const a=audio();if(a){try{const b=a.createBuffer(1,1,22050),s=a.createBufferSource();s.buffer=b;s.connect(a.destination);s.start(0)}catch(e){}}
-    try{if(window.speechSynthesis&&window.SpeechSynthesisUtterance){const u=new SpeechSynthesisUtterance(' ');u.volume=0;speechSynthesis.speak(u)}}catch(e){}
+    try{if(cfg().voix&&window.speechSynthesis&&window.SpeechSynthesisUtterance){const u=new SpeechSynthesisUtterance(' ');u.volume=0;speechSynthesis.speak(u)}}catch(e){}
     try{const el=bipFallback();el.muted=true;const p=el.play();if(p)p.then(()=>{el.pause();el.currentTime=0;el.muted=false}).catch(()=>{el.muted=false})}catch(e){}
+  }
+  let keep=null;
+  function keepAlive(on){
+    const a=audio();if(!a)return;
+    if(on){if(keep)return;try{const n=a.sampleRate,b=a.createBuffer(1,n,n),d=b.getChannelData(0);for(let i=0;i<n;i++)d[i]=Math.random()*2-1;
+      const s=a.createBufferSource(),g=a.createGain();s.buffer=b;s.loop=true;g.gain.value=.001;s.connect(g);g.connect(a.destination);s.start();keep=s}catch(e){}}
+    else if(keep){try{keep.stop()}catch(e){}keep=null}
   }
   function beep(when,dur,freq,gain){const a=audio();if(!a)return;const o=a.createOscillator(),g=a.createGain();o.type='square';o.frequency.value=freq;g.gain.setValueAtTime(0,when);g.gain.linearRampToValueAtTime(gain,when+.002);g.gain.setValueAtTime(gain,when+dur-.02);g.gain.linearRampToValueAtTime(0,when+dur);o.connect(g);g.connect(a.destination);o.start(when);o.stop(when+dur+.03)}
   async function loadClips(){clips={};for(const [k] of CMDS){try{const d=await tmo(idbGet('voix:'+k),1500);if(d&&d.pcm&&d.sr)clips[k]=d}catch(e){}}clipBufs={}}
@@ -987,8 +995,9 @@ const CV=(function(){
   function speak(txt,fin){try{const u=new SpeechSynthesisUtterance(txt);u.lang='fr-FR';u.rate=.92;u.pitch=1;u.volume=1;const v=bestVoice();if(v){u.voice=v;u.lang=v.lang}u.onend=fin;u.onerror=fin;speechSynthesis.cancel();speechSynthesis.speak(u)}catch(e){fin&&fin()}}
   function say(k,txt){return new Promise(res=>{let done=false;const fin=()=>{if(!done){done=true;res()}};
     try{
+      if(!cfg().voix){later(fin,700);return}
       if(clips[k]){const a=audio();const d=playClip(k,a.currentTime+.03);later(fin,Math.round(d*1000)+150);return}
-      if(!cfg().voix||!window.speechSynthesis||!window.SpeechSynthesisUtterance){const a=audio();if(a)beep(a.currentTime+.05,.12,600,.35);later(fin,700);return}
+      if(!window.speechSynthesis||!window.SpeechSynthesisUtterance){later(fin,700);return}
       speak(txt,fin);later(fin,600+txt.length*70);
     }catch(e){fin()}})}
 
@@ -1079,9 +1088,14 @@ const CV=(function(){
     if(st!=='rec'||cam)return;
     const W=cvs.width||1280,H=cvs.height||720;if(!cvs.width){cvs.width=W;cvs.height=H}
     cx.fillStyle='#0B1217';cx.fillRect(0,0,W,H);
-    const g=Math.round(H*.045);cx.font=`600 ${g}px "Helvetica Neue",Helvetica,Arial,sans-serif`;cx.fillStyle='#93A2AB';cx.textAlign='center';cx.textBaseline='middle';
-    cx.fillText(tStart==null?'Caméra en pause pendant l’annonce (le son passe sur l’enceinte)':'La caméra redémarre…',W/2,H*.72);
-    overlay(tStart==null?null:Math.ceil((performance.now()-tStart)/10-1e-6),W,H);
+    const orig=phase,ph=orig||(tStart==null?'':'PARTEZ');phase='';
+    overlay(tStart==null?null:Math.ceil((performance.now()-tStart)/10-1e-6),W,H);phase=orig;
+    const big=Math.round(H*.17);cx.font=`800 ${big}px "Helvetica Neue",Helvetica,Arial,sans-serif`;cx.textAlign='center';cx.textBaseline='middle';
+    cx.fillStyle=ph==='PARTEZ'?'#FF7048':ph==='PRÊTS'?'#FFD34D':'#FFFFFF';
+    let fs=big;while(fs>20&&cx.measureText(ph).width>W*.92){fs-=4;cx.font=`800 ${fs}px "Helvetica Neue",Helvetica,Arial,sans-serif`}
+    cx.fillText(ph,W/2,H*.56);
+    const g=Math.round(H*.035);cx.font=`600 ${g}px "Helvetica Neue",Helvetica,Arial,sans-serif`;cx.fillStyle='#93A2AB';
+    cx.fillText(tStart==null?'Seul le bip de départ passe dans l’enceinte':'La caméra redémarre…',W/2,H*.85);
     requestAnimationFrame(standby);
   }
   /* pauses en ms : après « À vos marques », puis après « Prêts » (minimum + part aléatoire) */
@@ -1089,7 +1103,7 @@ const CV=(function(){
   function goRace(){
     if(st!=='live'||!cam)return;
     if(!window.MediaRecorder||!cvs.captureStream){note('L’enregistrement vidéo n’est pas disponible dans ce navigateur.');return}
-    unlock();
+    unlock();keepAlive(true);
     stopCam();session('playback');
     st='rec';rec=null;tStart=null;phase='À VOS MARQUES';cancelled=false;paint();standby();
     const R=RYTHMES[cfg().rythme]||RYTHMES.rapide;
@@ -1104,13 +1118,14 @@ const CV=(function(){
     }
     const t0=a.currentTime+.1,p0=performance.now()+(t0-a.currentTime)*1000;
     if(sig==='partez'&&clips.partez)tail=playClip('partez',t0)+.3;
-    else{beep(t0,.35,1000,.9);if(sig==='partez'&&cfg().voix){later(()=>speak('Partez !'),480);tail=1.5}}
+    else{beep(t0,.5,1000,.95);if(sig==='partez'&&cfg().voix){later(()=>speak('Partez !'),480);tail=1.5}}
     return {t:p0+lat()*1000,tail};
   }
   async function fire(){
     if(st!=='rec')return;
     const s=await signal();if(st!=='rec')return;
     tStart=s.t;phase='PARTEZ';paint();later(()=>{phase=''},1000);
+    later(()=>keepAlive(false),Math.round(s.tail*1000)+200);
     later(startCamRec,Math.round(s.tail*1000));
   }
   async function startCamRec(){
@@ -1199,7 +1214,7 @@ const CV=(function(){
     <div class="cvbar" id="cvbar"></div>
     <video id="cvcam" class="cvcam" playsinline muted autoplay></video>
     <div class="cvset" id="cvset" hidden><div class="sheet"><h2>Réglages du chrono</h2>
-      <label class="switch"><input type="checkbox" id="cv-voix">Annonce vocale « À vos marques… Prêts… Partez ! »</label>
+      <label class="switch"><input type="checkbox" id="cv-voix">Dire aussi « À vos marques… Prêts… » dans l’enceinte (sinon : affiché sur la tablette, seul le bip sonne)</label>
       <h3>Ta voix</h3>
       <p class="hint">Le plus naturel : enregistre toi-même les trois commandes. Avec ton « Partez » enregistré, le chrono démarre exactement au début du mot.</p>
       <div id="cv-clips" class="stack" style="gap:8px"></div><p id="cv-recmsg" class="hint"></p>
@@ -1226,7 +1241,7 @@ const CV=(function(){
     const lock=st==='rec'||st==='wait';root.querySelectorAll('#cvep button').forEach(b=>{b.disabled=lock;b.setAttribute('aria-pressed',b.dataset.id===epId)});
     root.querySelector('#cvst').innerHTML=st==='rec'?(rec?'<span class="pill live">● Enregistrement</span>':'<span class="pill">Annonce du départ</span>'):st==='wait'?'Préparation de la vidéo…':'';
     const bar=root.querySelector('#cvbar');
-    if(st==='live')bar.innerHTML=`<button class="btn primary big cvmainbtn" data-act="cv-go">Départ</button><span class="cvhint">L’iPad annonce « À vos marques… Prêts… Partez ! ». Le chrono démarre au signal de départ.</span>`;
+    if(st==='live')bar.innerHTML=`<button class="btn primary big cvmainbtn" data-act="cv-go">Départ</button><span class="cvhint">« À vos marques… Prêts… » s’affiche sur la tablette, puis le bip part dans l’enceinte. Le chrono démarre au bip.</span>`;
     else if(st==='rec')bar.innerHTML=`<button class="btn big cvmainbtn cvstop" data-act="cv-stop">${tStart==null?'Annuler le départ':'■ Arrêter l’enregistrement'}</button><span class="cvhint">${tStart==null?'Départ en cours…':'Arrête quand le dernier élève a franchi la ligne.'}</span>`;
     else if(st==='wait')bar.innerHTML='<span class="cvhint">Préparation de la vidéo…</span>';
     else if(rv){bar.innerHTML=`<div class="cvtime" id="cvtime">–</div>
@@ -1311,10 +1326,10 @@ const CV=(function(){
   function paintOff(){const el=root.querySelector('#cv-offv');if(el)el.textContent=(lat()>0?'+':'')+fmtN(lat(),2)+' s'}
   let testRaf=0;
   async function testDepart(){
-    const el=root.querySelector('#cv-testclock');unlock();stopCam();session('playback');
+    const el=root.querySelector('#cv-testclock');unlock();keepAlive(true);stopCam();session('playback');
     cancelAnimationFrame(testRaf);el.textContent='…';
     await new Promise(r=>setTimeout(r,700));
-    const s=await signal(),t=s.t;
+    const s=await signal(),t=s.t;setTimeout(()=>keepAlive(false),1200);
     const tick=()=>{const cs=Math.ceil((performance.now()-t)/10-1e-6);el.textContent=fmtCs(Math.max(0,cs));if(performance.now()-t<2500)testRaf=requestAnimationFrame(tick)};tick();
   }
   function openSet(){const p=root.querySelector('#cvset');if(st!=='live'&&st!=='review')return;stopCam();session('playback');root.querySelector('#cv-voix').checked=!!cfg().voix;paintOff();root.querySelector('#cv-testclock').textContent='0,00';root.querySelector('#cv-sig').value=cfg().signal||'partez';root.querySelector('#cv-ryt').value=cfg().rythme||'rapide';root.querySelector('#cv-recmsg').textContent='';paintVoices();paintClips();p.hidden=false}
