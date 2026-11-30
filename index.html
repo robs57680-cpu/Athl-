@@ -1041,7 +1041,7 @@ const CV=(function(){
     let cs=null;
     if(st==='rec'&&tStart!=null)cs=Math.ceil((ft-tStart)/10-1e-6);
     overlay(cs,W,H);
-    if(st==='rec'&&tStart!=null&&ft>=tStart&&ft<tStart+400){
+    if(st==='rec'&&bipAt!=null&&ft>=bipAt&&ft<bipAt+400){
       const r=Math.round(H*.11),x=W-r*1.6,y=r*1.5;
       cx.beginPath();cx.arc(x,y,r,0,Math.PI*2);cx.fillStyle='#22C55E';cx.fill();cx.lineWidth=Math.max(3,r*.12);cx.strokeStyle='#fff';cx.stroke();
       cx.fillStyle='#fff';cx.font=`800 ${Math.round(r*.55)}px "Helvetica Neue",Helvetica,Arial,sans-serif`;cx.textAlign='center';cx.textBaseline='middle';cx.fillText('BIP',x,y+r*.04);
@@ -1138,12 +1138,12 @@ const CV=(function(){
       else if(!sent&&now-t0>2500&&!dead){dead=1;onSig(null);return}
       const om=org.length?org.slice().sort((a,b)=>a-b)[Math.floor(org.length/2)]:null;
       if(onTick)onTick(ct);
-      if(!sent&&om!=null&&ct>=D-.03){sent=true;onSig(om+D*1000+lat()*1000)}
+      if(!sent&&om!=null&&ct>=D-.03){sent=true;onSig(om+D*1000+lat()*1000,om+D*1000)}
       if(!el.ended)requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
   }
-  let startEl=null,recAudio=false;
+  let startEl=null,recAudio=false,bipAt=null;
   function stopStartSound(){if(startEl){startEl.__stop=true;try{startEl.pause()}catch(e){}try{URL.revokeObjectURL(startEl.src)}catch(e){}startEl=null}}
   function goRace(){
     if(st!=='live'||!cam)return;
@@ -1153,15 +1153,15 @@ const CV=(function(){
     stopStartSound();
     const B=buildStart(false),el=startEl=new Audio(B.url);el.preload='auto';
     const p=el.play();
-    st='rec';rec=null;tStart=null;phase='À VOS MARQUES';cancelled=false;
+    st='rec';rec=null;tStart=null;bipAt=null;phase='À VOS MARQUES';cancelled=false;
     if(fm&&!startRec()){stopStartSound();st='live';phase='';paint();return}
     paint();if(!fm)standby();
     const fail=()=>{if(st!=='rec'||startEl!==el)return;stopStartSound();if(rec){cancelled=true;try{rec.stop()}catch(e){}}else{st='live';phase='';tStart=null;paint();openCam()}tStart=null;toast('Le son du départ n’a pas pu sortir : touche à nouveau « Départ »')};
     if(p&&p.catch)p.catch(fail);
-    follow(el,B.D,t=>{
+    follow(el,B.D,(t,raw)=>{
       if(st!=='rec'||startEl!==el)return;
       if(t==null){fail();return}
-      tStart=t;phase='PARTEZ';paint();later(()=>{phase=''},1000);
+      bipAt=raw;tStart=t;phase='PARTEZ';paint();later(()=>{phase=''},1000);
     },ct=>{if(st==='rec'&&tStart==null){const ph=B.tP!=null&&ct>=B.tP?'PRÊTS':'À VOS MARQUES';if(ph!==phase){phase=ph;paint()}}});
     el.addEventListener('ended',()=>{if(startEl===el){stopStartSound();if(!fm)later(startCamRec,100)}});
   }
@@ -1210,7 +1210,7 @@ const CV=(function(){
   }
   function paintTime(){
     const el=root&&root.querySelector('#cvtime');if(!el)return;
-    el.innerHTML=curCs===null||(curCs!=null&&curCs<0)?'<span style="opacity:.7">Avant le départ</span>':isNaN(curCs)?'–':`${fmtCs(curCs)}<i> s</i>${curApprox?'<small> ≈</small>':''}`;
+    el.innerHTML=curCs===null?'<span style="opacity:.7">Avant le départ</span>':(curCs<0)?`<span style="opacity:.8">${fmtCs(curCs)}<i> s · avant le chrono</i></span>`:isNaN(curCs)?'–':`${fmtCs(curCs)}<i> s</i>${curApprox?'<small> ≈</small>':''}`;
     const r=root.querySelector('#cvrange');if(r&&!dragging&&dur())r.value=Math.round(vid.currentTime/dur()*1000);
   }
   function tap(id){
@@ -1251,7 +1251,7 @@ const CV=(function(){
     <div class="cvbar" id="cvbar"></div>
     <video id="cvcam" class="cvcam" playsinline muted autoplay></video>
     <div class="cvset" id="cvset" hidden><div class="sheet"><h2>Réglages du chrono</h2>
-      <label class="switch"><input type="checkbox" id="cv-film">Filmer aussi le décompte, avec le son (un point vert « BIP » apparaît sur la vidéo au moment où le chrono part)</label>
+      <label class="switch"><input type="checkbox" id="cv-film">Filmer aussi le décompte, avec le son (un point vert « BIP » apparaît sur la vidéo au moment où la tablette envoie le bip)</label>
       <p class="hint">Pratique pour vérifier le réglage. Mais tant que la caméra filme, l’iPad garde le son sur la tablette : <b>décoche cette case pour que le bip passe dans l’enceinte Bluetooth.</b></p>
       <label class="switch"><input type="checkbox" id="cv-voix">Faire entendre aussi « À vos marques… Prêts… » dans l’enceinte, avec ta voix enregistrée ci-dessous (sinon : affiché sur la tablette, seul le bip sonne)</label>
       <h3>Ta voix</h3>
@@ -1278,7 +1278,7 @@ const CV=(function(){
     const lock=st==='rec'||st==='wait';root.querySelectorAll('#cvep button').forEach(b=>{b.disabled=lock;b.setAttribute('aria-pressed',b.dataset.id===epId)});
     root.querySelector('#cvst').innerHTML=st==='rec'?(rec?'<span class="pill live">● Enregistrement</span>':'<span class="pill">Annonce du départ</span>'):st==='wait'?'Préparation de la vidéo…':'';
     const bar=root.querySelector('#cvbar');
-    if(st==='live')bar.innerHTML=`<button class="btn primary big cvmainbtn" data-act="cv-go">Départ</button><span class="cvhint">${film()?'Le décompte est filmé avec le son, le bip sort de la tablette (point vert sur la vidéo au départ du chrono).':'« À vos marques… Prêts… » s’affiche sur la tablette, puis le bip part dans l’enceinte.'} Le chrono démarre au bip.</span>`;
+    if(st==='live')bar.innerHTML=`<button class="btn primary big cvmainbtn" data-act="cv-go">Départ</button><span class="cvhint">${film()?'Le décompte est filmé avec le son, le bip sort de la tablette (point vert sur la vidéo à l’envoi du bip).':'« À vos marques… Prêts… » s’affiche sur la tablette, puis le bip part dans l’enceinte.'} Le chrono démarre au bip.</span>`;
     else if(st==='rec')bar.innerHTML=`<button class="btn big cvmainbtn cvstop" data-act="cv-stop">${tStart==null?'Annuler le départ':'■ Arrêter l’enregistrement'}</button><span class="cvhint">${tStart==null?'Départ en cours…':'Arrête quand le dernier élève a franchi la ligne.'}</span>`;
     else if(st==='wait')bar.innerHTML='<span class="cvhint">Préparation de la vidéo…</span>';
     else if(rv){bar.innerHTML=`<div class="cvtime" id="cvtime">–</div>
